@@ -22,7 +22,7 @@ impl FileView {
 		match self.mode {
 			Mode::Rendered if self.kind != Kind::Markup => {
 				if let (Some(md), Some(doc)) = (self.views.markdown, doc) {
-					md.with_view(ui, |ui, md| md.open_find(ui, doc));
+					md.with_view(ui, |ui, md| md.open_find(ui, doc, false));
 				}
 			},
 			Mode::Hex => {

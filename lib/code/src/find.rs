@@ -3,9 +3,10 @@
 //! would cover the current match. It never reflows the view.
 //!
 //! - Query field, match count (`3 of 1,204`, `100,000+` past the cap), toggles
-//!   Aa (case), `ab` (whole word), `.*` (regex), `⌶` (in selection); ⌥⌘F
-//!   expands the replace row (Replace, Replace all ⌥⌘⏎, `$1` in regex
-//!   replacements, one undo step for all).
+//!   Aa (case), `ab` (whole word), `.*` (regex), `⌶` (in selection). Where the
+//!   text can change, the chevron before the query or ⌥⌘F expands the replace
+//!   row (Replace, Replace all ⌥⌘⏎, `$1` in regex replacements, one undo step
+//!   for all).
 //! - ⏎/⇧⏎ or ⌘G/⇧⌘G step; typing searches incrementally from the caret.
 //! - Esc closes and keeps the marks for [`FADE_MS`], fading.
 //! - ⌃G reuses the bar as a one-field "go to" (a line in code, an offset in
@@ -30,12 +31,12 @@
 //! replace and replace-all glyphs, then Done (Done ends the query row when
 //! the target does not replace).
 
-use std::ops::Range;
+use std::{ops::Range, sync::atomic::AtomicBool};
 
 use stencil_icons::{Icon, IconHandle};
 use stencil_kit::{FieldAction, FieldHandle, SearchField};
 use stencil_textbuf::{
-	Rope, Selection, Selections, Transaction,
+	ChangeSet, Rope, Selection, Selections, Transaction,
 	search::{Matcher, Query},
 };
 use stencil_thread::Wake;
@@ -69,6 +70,8 @@ pub enum FindAction {
 	SubmitGoto,
 	/// ⌥⌘F in the bar's fields: show the replace row.
 	OpenReplace,
+	/// The chevron: show or hide the replace row.
+	ToggleReplace,
 }
 
 /// Direction in which a search target advances.
@@ -338,6 +341,9 @@ pub struct FindBar {
 	root:        NodeId,
 	/// The query row.
 	row:         NodeId,
+	/// The chevron that shows and hides the replacement row, while the target
+	/// supports replace.
+	more:        NodeId,
 	/// The replacement row.
 	replace_row: NodeId,
 	/// The query field.
@@ -392,7 +398,7 @@ pub struct FindBar {
 
 impl FindBar {
 	/// Mounts a closed bar under `parent` using the supplied `skin` and
-	/// `replaces` capability (`true` shows the replace row when docked).
+	/// `replaces` capability ([`Self::set_replaces`]).
 	/// User actions emit [`FindAction`] from [`FindBar::root`].
 	pub fn mount(doc: &mut Document, parent: NodeId, skin: FindSkin, replaces: bool) -> Self {
 		let (mut row, mut count, mut case, mut word, mut regex, mut within) = (
@@ -410,7 +416,8 @@ impl FindBar {
 			NodeId::default(),
 			NodeId::default(),
 		);
-		let (mut one, mut all, mut park, mut rep_field, mut done) = (
+		let (mut more, mut one, mut all, mut park, mut rep_field, mut done) = (
+			NodeId::default(),
 			NodeId::default(),
 			NodeId::default(),
 			NodeId::default(),
@@ -420,6 +427,7 @@ impl FindBar {
 		let root = ui!(retain doc, parent =>
 			<div class="find-bar ed-find" role="search" aria-label={stencil_i18n::tr!("find.find")}>
 				<div ref={&mut row} class="ed-find-row">
+					<button ref={&mut more} class="ed-fb find-more" aria-expanded="false" aria-label={stencil_i18n::tr!("find.toggle_replace")}/>
 					<span ref={&mut count} class="ed-find-count" aria-live="polite"/>
 					<button ref={&mut case} class="ed-tg" aria-pressed="false" title={stencil_i18n::tr!("find.match_case")}><span class="find-sym">"Aa"</span></button>
 					<button ref={&mut word} class="ed-tg word" aria-pressed="false" title={stencil_i18n::tr!("find.whole_word")}><span class="find-sym">"ab"</span></button>
@@ -441,6 +449,7 @@ impl FindBar {
 				</div>
 			</div>
 		);
+		IconHandle::mount(Icon::ChevR, doc, more);
 		IconHandle::mount(Icon::ChevUp, doc, prev);
 		IconHandle::mount(Icon::ChevUp, doc, next);
 		IconHandle::mount(Icon::X, doc, close);
@@ -489,7 +498,7 @@ impl FindBar {
 		doc.on_event(root, EventKind::PointerDown, |_, ev| ev.stop());
 		doc.on_event(root, EventKind::KeyDown, move |doc, ev| bar_key(doc, root, ev));
 		// Keep typing in whichever of Find and Replace the user was editing.
-		for button in [case, word, regex, within, prev, next, one, all] {
+		for button in [more, case, word, regex, within, prev, next, one, all] {
 			doc.set_attr(button, "data-preserve-focus", true);
 		}
 		for (node, option) in [
@@ -502,6 +511,9 @@ impl FindBar {
 				doc.emit(root, FindAction::Toggle(option));
 			});
 		}
+		doc.on_event(more, EventKind::Click, move |doc, _| {
+			doc.emit(root, FindAction::ToggleReplace);
+		});
 		doc.on_event(prev, EventKind::Click, move |doc, _| {
 			doc.emit(root, FindAction::Step(FindDirection::Previous));
 		});
@@ -536,6 +548,7 @@ impl FindBar {
 			(word, "find-toggle"),
 			(regex, "find-toggle"),
 			(within, "find-toggle"),
+			(more, "find-button"),
 			(prev, "find-button"),
 			(next, "find-button"),
 			(close, "find-button"),
@@ -556,6 +569,7 @@ impl FindBar {
 			(word, "ed-tg", skin.toggle),
 			(regex, "ed-tg", skin.toggle),
 			(within, "ed-tg", skin.toggle),
+			(more, "ed-fb", skin.button),
 			(prev, "ed-fb", skin.button),
 			(next, "ed-fb", skin.button),
 			(close, "ed-fb", skin.button),
@@ -570,9 +584,11 @@ impl FindBar {
 			}
 		}
 		doc.set_attr(within, "disabled", true);
+		doc.set_attr(more, "hidden", !replaces);
 		let bar = Self {
 			root,
 			row,
+			more,
 			replace_row,
 			query: query_field.input,
 			query_field,
@@ -647,6 +663,41 @@ impl FindBar {
 		self.mode
 	}
 
+	/// Whether the replace row is shown.
+	pub const fn replacing(&self) -> bool {
+		self.replacing
+	}
+
+	/// Shows or hides the replace row.
+	pub fn set_replacing(&mut self, ui: &mut Document, on: bool) {
+		self.replacing = on;
+		ui.toggle_class(self.root, "rep", on && self.mode == Mode::Find);
+		ui.set_attr(self.more, "aria-expanded", if on { "true" } else { "false" });
+	}
+
+	/// The chevron: shows the replace row with the keyboard in its field, or
+	/// hides it with the keyboard in the query.
+	pub fn toggle_replace(&mut self, ui: &mut Document) {
+		self.set_replacing(ui, !self.replacing);
+		ui.focus(if self.replacing {
+			self.replace
+		} else {
+			self.query
+		});
+	}
+
+	/// Whether the target supports replace now (its text may have become
+	/// read-only): the chevron shows then, and a docked bar's replace row
+	/// always does. Takes effect at the next [`Self::show`].
+	pub fn set_replaces(&mut self, ui: &mut Document, replaces: bool) {
+		if replaces == self.replaces {
+			return;
+		}
+		self.replaces = replaces;
+		ui.set_attr(self.more, "hidden", !replaces);
+		self.place_done(ui);
+	}
+
 	/// Matches in the viewport (while open or fading).
 	pub fn visible(&self) -> &[Range<usize>] {
 		if self.open || self.fade > 0.0 || self.marking {
@@ -690,13 +741,14 @@ impl FindBar {
 		self.marking = false;
 		self.mode = mode;
 		self.dock(ui);
-		self.replacing = replacing
-			|| (self.docked && self.replaces)
-			|| (self.replacing && mode == Mode::Find && was == Mode::Find);
+		let replacing = self.replaces
+			&& (replacing
+				|| self.docked
+				|| (self.replacing && mode == Mode::Find && was == Mode::Find));
+		self.set_replacing(ui, replacing);
 		self.fade = 0.0;
 		ui.add_class(self.root, "on");
 		ui.toggle_class(self.root, "goto", mode == Mode::Goto);
-		ui.toggle_class(self.root, "rep", self.replacing && mode == Mode::Find);
 		let placeholder = match mode {
 			Mode::Find => stencil_i18n::tr!("find.find"),
 			Mode::Goto => stencil_i18n::tr!("find.go_to_line"),
@@ -714,12 +766,16 @@ impl FindBar {
 		ui.select_input(self.query);
 	}
 
-	/// Names the step buttons with the keys the host binds now
+	/// Names the chevron and the step buttons with the keys the host binds now
 	/// ([`crate::CodePolicy::keys`]); [`FindBar::show`] does it too.
 	pub fn refresh_keys(&self, ui: &mut Document) {
-		let keys = |ui: &Document, back| host::chord_keys(ui, self.root, Chord::FindStep(back));
-		let previous = stencil_i18n::tr!("find.previous_title", shortcut = keys(ui, true));
-		let next = stencil_i18n::tr!("find.next_title", shortcut = keys(ui, false));
+		let keys = |ui: &Document, chord| host::chord_keys(ui, self.root, chord);
+		let more =
+			stencil_i18n::tr!("find.toggle_replace_title", shortcut = keys(ui, Chord::Find(true)));
+		let previous =
+			stencil_i18n::tr!("find.previous_title", shortcut = keys(ui, Chord::FindStep(true)));
+		let next = stencil_i18n::tr!("find.next_title", shortcut = keys(ui, Chord::FindStep(false)));
+		ui.set_attr(self.more, "title", more);
 		ui.set_attr(self.steps[0], "title", previous);
 		ui.set_attr(self.steps[1], "title", next);
 	}
@@ -735,16 +791,17 @@ impl FindBar {
 		}
 		self.docked = docked;
 		ui.toggle_class(self.root, "dock", docked);
-		if docked {
-			let last = if self.replaces {
-				self.replace_row
-			} else {
-				self.row
-			};
-			ui.insert_before(last, self.done, None);
-		} else {
-			ui.insert_before(self.park, self.done, None);
-		}
+		self.place_done(ui);
+	}
+
+	/// Puts Done at the end of a docked bar's last row, away otherwise.
+	fn place_done(&self, ui: &mut Document) {
+		let row = match (self.docked, self.replaces) {
+			(false, _) => self.park,
+			(true, true) => self.replace_row,
+			(true, false) => self.row,
+		};
+		ui.insert_before(row, self.done, None);
 	}
 
 	/// Whether the bar docks at the view's foot (a phone).
@@ -772,11 +829,10 @@ impl FindBar {
 			return;
 		}
 		self.open = false;
-		self.replacing = false;
+		self.set_replacing(ui, false);
 		self.counting = None;
 		ui.remove_class(self.root, "on");
 		ui.remove_class(self.root, "low");
-		ui.remove_class(self.root, "rep");
 		if self.mode == Mode::Find && !self.hits.visible.is_empty() {
 			self.fade = ui.now + FADE_MS;
 			ui.wake_at(self.fade);
@@ -889,6 +945,11 @@ impl FindBar {
 		ui.toggle_class(self.root, "low", home.intersects(&at));
 	}
 
+	/// The range "in selection" searches (offsets in the searched text).
+	pub fn within(&self) -> Option<Range<usize>> {
+		self.within.clone()
+	}
+
 	/// Sets the range "in selection" searches (offsets in the searched
 	/// text).
 	pub fn set_within(&mut self, ui: &mut Document, within: Option<Range<usize>>) {
@@ -959,6 +1020,27 @@ impl FindBar {
 			.find_next(text, from.min(text.len()), back)?;
 		self.hits.current = Some(r.clone());
 		Some(r)
+	}
+
+	/// The changes replacing the current match of `text`, or every match,
+	/// with the replacement field's text; `None` without a match to replace.
+	pub fn replacements(
+		&self,
+		ui: &Document,
+		text: &Rope,
+		scope: ReplaceScope,
+	) -> Option<ChangeSet> {
+		let template = self.replacement(ui);
+		let matcher = self.matcher.as_ref()?;
+		match scope {
+			ReplaceScope::All => matcher.replace_all(text, template, &AtomicBool::new(false)),
+			ReplaceScope::Current => {
+				let current = self.hits.current.clone()?;
+				let mut with = String::new();
+				matcher.expand(text, current.clone(), template, &mut with);
+				Some(ChangeSet::replace(text.len(), current, with))
+			},
+		}
 	}
 
 	/// Scans `range` of `text` (what the viewport shows) for the marks
@@ -1032,6 +1114,7 @@ pub(crate) fn on_action(doc: &mut Document, root: NodeId, action: &FindAction) -
 			out.push(CodeAction::SelectionChanged);
 		},
 		FindAction::OpenReplace => view.open_find(ui, data, Mode::Find, true),
+		FindAction::ToggleReplace => view.search.find.toggle_replace(ui),
 	});
 	true
 }
@@ -1150,6 +1233,7 @@ impl CodeView {
 			.search
 			.find
 			.set_within(ui, (!p.is_empty()).then(|| p.range()));
+		self.search.find.set_replaces(ui, !doc.read_only());
 		self.search.find.show(ui, mode, replacing, seed.as_deref());
 		if mode == Mode::Find {
 			self.find_changed(ui, doc);
@@ -1171,6 +1255,7 @@ impl CodeView {
 			.search
 			.find
 			.set_within(ui, (!selected.is_empty()).then(|| selected.range()));
+		self.search.find.set_replaces(ui, !doc.read_only());
 		self.search.find.show(ui, Mode::Find, false, None);
 		self.search.find.query_field.set_value(ui, query);
 		for (option, want) in [(FindOption::Case, case), (FindOption::Regex, regex)] {
@@ -1234,6 +1319,7 @@ impl CodeView {
 			.search
 			.find
 			.set_within(ui, (!selected.is_empty()).then(|| selected.range()));
+		self.search.find.set_replaces(ui, !doc.read_only());
 		self.search.find.show(ui, Mode::Find, false, Some(&text));
 		self.focus(ui);
 		self.find_changed(ui, doc);
@@ -1293,17 +1379,12 @@ impl CodeView {
 		if self.search.find.stale {
 			self.find_changed(ui, doc);
 		}
-		let template = self.search.find.replacement(ui).to_owned();
-		let matcher = self.search.find.matcher.as_ref()?;
-		let changes = if all {
-			let cancel = std::sync::atomic::AtomicBool::new(false);
-			matcher.replace_all(&doc.text, &template, &cancel)?
+		let scope = if all {
+			ReplaceScope::All
 		} else {
-			let current = self.search.find.hits.current.clone()?;
-			let mut with = String::new();
-			matcher.expand(&doc.text, current.clone(), &template, &mut with);
-			stencil_textbuf::ChangeSet::replace(doc.text.len(), current, with)
+			ReplaceScope::Current
 		};
+		let changes = self.search.find.replacements(ui, &doc.text, scope)?;
 		let tx = {
 			let quoted = |_: usize| false;
 			let cx = self.ctx(doc, &quoted, ui.now);

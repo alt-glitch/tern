@@ -17,6 +17,7 @@ versions (`src/changelog.rs`).
 
 - **Post-quantum encryption**: once both devices are updated, recorded remote sessions stay unreadable to future quantum computers; `tern remote doctor` shows if a host has it
 - With Background profiling on, Settings › Advanced › Digest endpoint sends a summary of where Tern spends its time to a URL of yours every 12 hours
+- **Replace in notes**: find in rendered Markdown now replaces too, and the find bar of files and notes has a chevron that opens Replace (⌥⌘F, Ctrl+Alt+F)
 
 ### Changed
 
@@ -47,6 +48,10 @@ versions (`src/changelog.rs`).
 - Opening, expanding, scrolling and moving the pointer over a long Bash command, such as an inline script, no longer stutters
 - Switching to or away from Tern's window, or starting a performance report, stuttered with a long chat open
 - Very long chats with thousands of thoughts no longer stutter with every new message
+
+#### iOS & Android
+
+- Find in rendered Markdown scrolls each match into view above the find bar instead of leaving it hidden behind it
 
 ## 1.0.7
 

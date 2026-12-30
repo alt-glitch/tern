@@ -1193,6 +1193,35 @@ fn replace_selects_the_next_match_once() {
 }
 
 #[test]
+fn the_find_bar_offers_replace_only_where_text_can_change() {
+	let (mut app, _) = app("foo foo", Layout::Block, 320.0, 200.0);
+	let (more, row) = app
+		.code
+		.with(&mut app.ui, |ui, view, doc| {
+			view.open_find(ui, doc, crate::find::Mode::Find, false);
+			let row = view.search.find.nodes().replace_row;
+			(ui.query_all(".find-more").expect("selector")[0], row)
+		})
+		.expect("mounted");
+	frame(&mut app, 16.0);
+	assert!(app.ui.rect(more).raw().w > 0.0, "the chevron shows");
+	for shown in [true, false] {
+		app.ui.click(more);
+		frame(&mut app, 16.0);
+		assert_eq!(app.ui.rect(row).raw().h > 0.0, shown);
+	}
+	app.code
+		.with(&mut app.ui, |ui, view, doc| {
+			doc.meta.read_only = Some("locked".to_owned());
+			view.open_find(ui, doc, crate::find::Mode::Find, true);
+		})
+		.expect("mounted");
+	frame(&mut app, 16.0);
+	assert_eq!(app.ui.rect(more).raw().w, 0.0, "nothing to replace in read-only text");
+	assert_eq!(app.ui.rect(row).raw().h, 0.0);
+}
+
+#[test]
 fn replace_stays_in_the_selection_as_it_shrinks() {
 	let (mut app, _) = app("foofoofoo", Layout::Block, 320.0, 200.0);
 	app.code

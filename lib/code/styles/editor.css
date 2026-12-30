@@ -254,6 +254,8 @@
 }
 .find-replace {
 	display: none;
+	/* its field starts under the query's, past the chevron */
+	padding-left: 26px;
 	.find-bar.rep & {
 		display: flex;
 	}
@@ -395,6 +397,17 @@
 	}
 	&.down .ico {
 		transform: rotate(180deg);
+	}
+}
+/* the chevron that opens the replace row turns down while it shows; a host's
+   button skin does not bring it back where nothing can be replaced */
+.find-bar .find-row > .find-more[hidden] {
+	display: none;
+}
+.find-more .ico {
+	transition: transform 0.18s var(--out);
+	.find-bar.rep & {
+		transform: rotate(90deg);
 	}
 }
 .find-replace-button {
