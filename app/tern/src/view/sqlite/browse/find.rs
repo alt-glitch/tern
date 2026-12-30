@@ -67,6 +67,11 @@ impl FindBar {
 		}
 	}
 
+	/// The bar's root while it is open.
+	pub fn open_root(&self) -> Option<NodeId> {
+		self.bar.open_root()
+	}
+
 	/// Whether a search runs.
 	pub const fn busy(&self) -> bool {
 		self.pending.is_some()

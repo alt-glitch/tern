@@ -7,6 +7,8 @@
 //!   expands the replace row (Replace, Replace all ⌥⌘⏎, `$1` in regex
 //!   replacements, one undo step for all).
 //! - ⏎/⇧⏎ or ⌘G/⇧⌘G step; typing searches incrementally from the caret.
+//! - The selection the bar opened on stays tinted while matches are selected in
+//!   its place, as long as "in selection" would search it ([`FindBar::scope`]).
 //! - Esc closes and keeps the marks for [`FADE_MS`], fading.
 //! - ⌃G reuses the bar as a one-field "go to" (a line in code, an offset in
 //!   hex).
@@ -35,7 +37,7 @@ use std::ops::Range;
 use stencil_icons::{Icon, IconHandle};
 use stencil_kit::{FieldAction, FieldHandle, SearchField};
 use stencil_textbuf::{
-	Rope, Selection, Selections, Transaction,
+	Bias, ChangeSet, Rope, Selection, Selections, Transaction,
 	search::{Matcher, Query},
 };
 use stencil_thread::Wake;
@@ -50,6 +52,10 @@ use crate::{
 
 /// How long the marks stay, fading, after the bar closes (ms).
 pub const FADE_MS: f64 = 1_000.0;
+
+/// How strong the tint of the selection find was opened on is, as a share of
+/// the selection's own ink ([`FindBar::scope`]).
+pub const SCOPE_FADE: f32 = 0.45;
 
 /// What a [`FindBar`] emits from its root ([`Document::emit`]) when its
 /// controls or shortcuts are used.
@@ -371,6 +377,8 @@ pub struct FindBar {
 	pub opts:    Options,
 	/// The selection "in selection" searches.
 	within:      Option<Range<usize>>,
+	/// The bar opened searching for that selection's own text.
+	seeded:      bool,
 	/// The matcher of the current query.
 	matcher:     Option<Matcher>,
 	/// The results.
@@ -472,9 +480,11 @@ impl FindBar {
 		doc.add_class(query_field.input, "ed-find-q");
 		doc.insert_before(row, query_field.root, Some(count));
 		// Recipe 11 everywhere: the toggles sit at the query field's end, the
-		// replacement and its glyph buttons share one field.
+		// replacement and its glyph buttons share one field. The clear button
+		// comes before them: it takes its room from the input as it appears, and
+		// no toggle moves.
 		for toggle in [case, word, regex, within] {
-			doc.insert_before(query_field.root, toggle, query_field.clear);
+			doc.insert_before(query_field.root, toggle, None);
 		}
 		doc.insert_before(replace_row, rep_field, Some(replace));
 		for node in [replace, one, all] {
@@ -589,6 +599,7 @@ impl FindBar {
 			done,
 			opts: Options::default(),
 			within: None,
+			seeded: false,
 			matcher: None,
 			hits: Hits::default(),
 			counting: None,
@@ -642,6 +653,12 @@ impl FindBar {
 		self.open
 	}
 
+	/// The bar's root while it is open: a host's Find button closes the bar
+	/// by emitting [`FindAction::Close`] there.
+	pub fn open_root(&self) -> Option<NodeId> {
+		self.open.then_some(self.root)
+	}
+
 	/// The bar's mode.
 	pub const fn mode(&self) -> Mode {
 		self.mode
@@ -682,6 +699,28 @@ impl FindBar {
 		ui.input_value(self.replace)
 	}
 
+	/// Shows the open bar again (⌘F or ⌥⌘F over it) when `selected` is its
+	/// current match: the query and the captured selection stay as they are,
+	/// neither being the match's. False (nothing done) otherwise.
+	pub fn show_again(
+		&mut self,
+		ui: &mut Document,
+		mode: Mode,
+		replacing: bool,
+		selected: &Range<usize>,
+	) -> bool {
+		let again = self.open
+			&& mode == Mode::Find
+			&& self.mode == Mode::Find
+			&& self.hits.current.as_ref() == Some(selected);
+		if again {
+			let seeded = self.seeded;
+			self.show(ui, mode, replacing, None);
+			self.seeded = seeded;
+		}
+		again
+	}
+
 	/// Opens in `mode` (with the replace row), focusing the query with its
 	/// text selected; `seed`: text to search for (the selection).
 	pub fn show(&mut self, ui: &mut Document, mode: Mode, replacing: bool, seed: Option<&str>) {
@@ -707,7 +746,9 @@ impl FindBar {
 		if mode == Mode::Goto && was != Mode::Goto {
 			self.query_field.set_value(ui, "");
 		}
-		if let Some(seed) = seed.filter(|s| !s.is_empty() && !s.contains('\n')) {
+		let seed = seed.filter(|s| !s.is_empty() && !s.contains('\n'));
+		self.seeded = seed.is_some();
+		if let Some(seed) = seed {
 			self.query_field.set_value(ui, seed);
 		}
 		ui.focus(self.query);
@@ -902,6 +943,35 @@ impl FindBar {
 		}
 	}
 
+	/// The captured selection, for the view to tint while the bar is open:
+	/// each match takes the selection's place, so nothing else shows what "in
+	/// selection" searches. A selection that became the query is tinted only
+	/// once the search is limited to it.
+	pub fn scope(&self) -> Option<Range<usize>> {
+		let shows = self.open && self.mode == Mode::Find && (self.opts.within || !self.seeded);
+		self.within.clone().filter(|_| shows)
+	}
+
+	/// Whether the open bar holds a captured selection, tinted or not, which
+	/// edits must carry along ([`Self::map_scope`]).
+	pub const fn captures(&self) -> bool {
+		self.open && self.within.is_some()
+	}
+
+	/// Maps the captured selection through an edit of the searched text.
+	pub fn map_scope(&mut self, changes: &ChangeSet) {
+		self.within = self
+			.within
+			.take()
+			.map(|r| changes.map(r.start, Bias::Before)..changes.map(r.end, Bias::After))
+			.filter(|r| !r.is_empty());
+	}
+
+	/// Forgets the captured selection: its text was replaced whole.
+	pub fn drop_scope(&mut self) {
+		self.within = None;
+	}
+
 	/// The text changed since the last search: step searches again first.
 	pub const fn is_stale(&self) -> bool {
 		self.stale
@@ -921,10 +991,8 @@ impl FindBar {
 		self.hits.clear();
 		self.counting = None;
 		self.stale = false;
-		if self.within.is_none() && self.opts.within {
-			self.opts.within = false;
-			self.set_toggle(ui, FindOption::Within, false);
-			ui.set_attr(self.toggles[FindOption::Within.index()], "disabled", true);
+		if self.within.is_none() {
+			self.set_within(ui, None);
 		}
 		let pattern = self.query(ui).to_owned();
 		let _span =
@@ -1141,6 +1209,9 @@ impl CodeView {
 		replacing: bool,
 	) {
 		let p = self.selections().primary();
+		if self.search.find.show_again(ui, mode, replacing, &p.range()) {
+			return;
+		}
 		let seed = (mode == Mode::Find && !p.is_empty() && p.range().len() < 256)
 			.then(|| doc.text.text(p.range()).into_owned());
 		if !self.search.find.is_open() {
@@ -1258,6 +1329,11 @@ impl CodeView {
 		}
 	}
 
+	/// The find bar's root while it is open ([`FindBar::open_root`]).
+	pub fn find_bar(&self) -> Option<NodeId> {
+		self.search.find.open_root()
+	}
+
 	/// Whether the find bar is closed or has counted every match of its
 	/// query (the count runs on a worker; scripts wait on it before a shot).
 	pub const fn find_counted(&self) -> bool {
@@ -1302,7 +1378,7 @@ impl CodeView {
 			let current = self.search.find.hits.current.clone()?;
 			let mut with = String::new();
 			matcher.expand(&doc.text, current.clone(), &template, &mut with);
-			stencil_textbuf::ChangeSet::replace(doc.text.len(), current, with)
+			ChangeSet::replace(doc.text.len(), current, with)
 		};
 		let tx = {
 			let quoted = |_: usize| false;
@@ -1317,12 +1393,6 @@ impl CodeView {
 			self.find_changed(ui, doc);
 		} else {
 			let edit = &tx.changes.edits()[0];
-			let find = &mut self.search.find;
-			if find.opts.within
-				&& let Some(scope) = &mut find.within
-			{
-				scope.end = tx.changes.map(scope.end, stencil_textbuf::Bias::After);
-			}
 			self.find_from(ui, doc, edit.range.start + edit.text.len());
 		}
 		Some(tx)

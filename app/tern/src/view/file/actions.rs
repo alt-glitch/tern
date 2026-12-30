@@ -544,6 +544,23 @@ pub fn insert_snippet(app: &mut Tern, id: u64, body: &str) {
 	app.render();
 }
 
+/// Opens file block `id`'s find, or the filter of a view that has one.
+pub fn find(app: &mut Tern, id: u64) {
+	let Some(handle) = file_handle(app, id) else {
+		return;
+	};
+	if handle.view(&app.ui).is_some_and(|v| v.mode().is_code()) {
+		run_code_chord(app, id, stencil_code::keys::Chord::Find(false));
+	} else {
+		handle.with(&mut app.ui, |ui, view, doc| view.open_find(ui, doc.as_deref()));
+	}
+}
+
+/// File block `id`'s find bar while it is open.
+pub fn find_bar(app: &Tern, id: u64) -> Option<stencil_ui::NodeId> {
+	file_handle(app, id)?.view(&app.ui)?.find_bar(&app.ui)
+}
+
 /// Runs code chord `chord` on file block `id` (routing find chords to rendered
 /// Markdown first when applicable).
 pub fn run_code_chord(app: &mut Tern, id: u64, chord: stencil_code::keys::Chord) {

@@ -49,6 +49,19 @@ impl FileView {
 		}
 	}
 
+	/// The shown view's find bar while it is open
+	/// ([`stencil_code::find::FindBar::open_root`]). The filters of tables and
+	/// data views are no bars.
+	pub fn find_bar(&self, ui: &UiDocument) -> Option<NodeId> {
+		match self.mode {
+			Mode::Text | Mode::Source => self.views.code?.view(ui)?.find_bar(),
+			Mode::Rendered => self.views.markdown?.view(ui)?.find_bar(),
+			Mode::Hex => self.views.hex?.get(ui)?.find_bar(),
+			Mode::Pdf => self.views.pdf?.get(ui)?.find_bar(),
+			_ => None,
+		}
+	}
+
 	/// Applies the host's text settings to the text views (now, and to
 	/// views mounted later).
 	pub fn set_prefs(&mut self, ui: &mut UiDocument, doc: Option<&Document>, prefs: Prefs) {

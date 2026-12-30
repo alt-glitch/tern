@@ -976,8 +976,7 @@
 		z-index: 9;
 		top: 8px;
 		right: 22px;
-		min-width: 380px;
-		max-width: calc(100% - 44px);
+		width: min(480px, calc(100% - 44px));
 		zoom: var(--tn-zoom, 1);
 		.tn-nb.sheeted & {
 			right: calc(var(--nb-sheet-w, 300px) / var(--tn-zoom, 1) + 22px);

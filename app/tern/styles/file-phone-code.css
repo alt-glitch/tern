@@ -50,8 +50,6 @@
 			right: auto;
 			bottom: auto;
 			width: 100%;
-			min-width: 0;
-			max-width: none;
 			gap: 8px;
 			padding: 10px 12px 8px;
 			border-radius: var(--ph-sheet-top-r);

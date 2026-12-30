@@ -201,8 +201,8 @@ mod wiki;
 
 use actions::*;
 pub use actions::{
-	action, command, has_changes, insert_snippet, open_snippet_picker, run_code_chord,
-	run_markdown_chord, toggle_vim_mode, toggle_wrap, wraps,
+	action, command, find, find_bar, has_changes, insert_snippet, open_snippet_picker,
+	run_code_chord, run_markdown_chord, toggle_vim_mode, toggle_wrap, wraps,
 };
 pub(crate) use bind::shown_kind;
 pub(super) use bind::{sync_preview, text_prefs};

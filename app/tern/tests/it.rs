@@ -19,6 +19,7 @@ mod draft;
 mod files_delete;
 mod files_open_folder;
 mod files_width;
+mod find_button;
 mod git_review_cursor;
 mod host_toggles;
 mod language_list;

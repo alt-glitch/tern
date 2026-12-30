@@ -224,6 +224,11 @@ pub struct Find {
 }
 
 impl Find {
+	/// The bar's root while it is open.
+	pub fn open_root(&self) -> Option<NodeId> {
+		self.bar.as_ref().filter(|_| self.open).map(FindBar::root)
+	}
+
 	/// `3 of 12`, `12`, `No results`, `10,000+`; empty without a query.
 	fn label(&self) -> String {
 		if self.matcher.is_none() {

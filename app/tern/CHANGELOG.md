@@ -23,6 +23,8 @@ versions (`src/changelog.rs`).
 - The API key of a self-hosted cloud needs entering once more in Settings › Hosts: Tern now keeps it for that server alone, so a plugin or an edited settings file cannot send it elsewhere
 - Each tab remembers its own Files pane width
 - Relayout on close also evens out the blocks left behind when one is parked or moved to another tab, session or window
+- The tab bar's Find button opens the focused block's own find, such as the editor's, and pressing it again closes it
+- Find in the editor, notebooks and diffs is a capsule, like Find in scrollback
 
 #### Carly
 
@@ -30,6 +32,10 @@ versions (`src/changelog.rs`).
 
 ### Fixed
 
+- Find opened an empty Find in scrollback over blocks without scrollback, such as files and canvases
+- Typing in a find box moved its buttons as the clear button appeared
+- Find in selection keeps the text it searches highlighted, and opening Replace no longer narrows it to the current match
+- Find in scrollback showed match case, whole word, regular expression and in-selection buttons that did nothing
 - Reconnecting or waking panes whose programs bring many stylesheets could freeze the window when a lot was open
 - A window could freeze for seconds when very many animated labels or indicators showed in one place
 - Chats and surfaces that give an element `display: contents` or `inline` could freeze the window or miss updates inside it

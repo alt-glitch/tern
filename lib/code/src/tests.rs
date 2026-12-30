@@ -1211,6 +1211,120 @@ fn replace_stays_in_the_selection_as_it_shrinks() {
 		.expect("mounted");
 }
 
+/// The selection find was opened on, while its matches take its place.
+mod find_scope {
+	use super::*;
+	use crate::{
+		find::{FindOption, Mode},
+		keys::Chord,
+	};
+
+	/// Per row (first column, last column) of the tinted selection.
+	fn tinted(app: &App) -> Vec<(usize, u32, u32)> {
+		let frame = app.code.view(&app.ui).expect("mounted").rows.frame.borrow();
+		let rows = frame.rows.iter().filter(|r| r.line != usize::MAX);
+		rows
+			.flat_map(|r| r.scope.iter().map(|&(a, b, _)| (r.line, a, b)))
+			.collect()
+	}
+
+	/// `what` on six lines, the second to fourth selected, ⌘F pressed and
+	/// `what` typed.
+	fn finding() -> App {
+		let (mut app, _) = app(&"what\n".repeat(6), Layout::Block, 600.0, 300.0);
+		frame(&mut app, 0.0);
+		select_ranges(&mut app, &[(5, 19)]);
+		app.code.run_chord(&mut app.ui, Chord::Find(false));
+		frame(&mut app, 16.0);
+		assert!(tinted(&app).is_empty(), "the selection itself still shows");
+		app.ui.handle_input(InputEvent::Text("what".into()));
+		frame(&mut app, 32.0);
+		app
+	}
+
+	fn selected(app: &App) -> std::ops::Range<usize> {
+		let view = app.code.view(&app.ui).expect("mounted");
+		view.selections().primary().range()
+	}
+
+	#[test]
+	fn a_match_takes_the_selection_and_its_text_stays_tinted() {
+		let mut app = finding();
+		assert_eq!(selected(&app), 5..9);
+		assert_eq!(tinted(&app), [(1, 0, 4), (2, 0, 4), (3, 0, 4)]);
+		app.code
+			.with(&mut app.ui, |ui, view, doc| view.close_find(ui, doc));
+		frame(&mut app, 48.0);
+		assert!(tinted(&app).is_empty(), "gone with the bar");
+	}
+
+	#[test]
+	fn the_replace_row_opens_without_narrowing_it_to_the_match() {
+		let mut app = finding();
+		app.code
+			.with(&mut app.ui, |ui, view, doc| view.open_find(ui, doc, Mode::Find, true));
+		frame(&mut app, 48.0);
+		assert_eq!(tinted(&app), [(1, 0, 4), (2, 0, 4), (3, 0, 4)]);
+		app.code.with(&mut app.ui, |ui, view, doc| {
+			view.search.find.flip(ui, FindOption::Within);
+			view.find_changed(ui, doc);
+			view.find_step(ui, doc, true);
+		});
+		assert_eq!(selected(&app), 15..19, "back from its first match to its last");
+	}
+
+	#[test]
+	fn an_edit_above_moves_it_along() {
+		let mut app = finding();
+		{
+			let mut doc = app.doc.borrow_mut();
+			let len = doc.text.len();
+			doc.apply_remote(&ChangeSet::insert(len, 0, "new\n"));
+		}
+		frame(&mut app, 48.0);
+		assert_eq!(tinted(&app), [(2, 0, 4), (3, 0, 4), (4, 0, 4)]);
+	}
+
+	#[test]
+	fn a_selected_word_is_tinted_only_once_the_search_keeps_to_it() {
+		let (mut app, _) = app("what what what", Layout::Block, 600.0, 300.0);
+		frame(&mut app, 0.0);
+		select_ranges(&mut app, &[(5, 9)]);
+		app.code.run_chord(&mut app.ui, Chord::Find(false));
+		app.code.run_chord(&mut app.ui, Chord::FindStep(false));
+		frame(&mut app, 16.0);
+		assert_eq!(selected(&app), 10..14);
+		assert!(tinted(&app).is_empty(), "the word is the query, not a place to search");
+	}
+}
+
+/// The clear button takes its room from the query's text: the bar and its
+/// other controls stand where they stood while the field was empty.
+#[test]
+fn typing_a_query_moves_nothing_in_the_find_bar() {
+	let (mut app, _) = app("what\nwhat\n", Layout::Block, 700.0, 300.0);
+	frame(&mut app, 0.0);
+	app.code
+		.run_chord(&mut app.ui, crate::keys::Chord::Find(false));
+	let places = |app: &mut App, now: f64| {
+		frame(app, now);
+		app.ui
+			.query_all(".find-bar, .find-search, .find-toggle, .find-button")
+			.expect("selector")
+			.into_iter()
+			.map(|n| app.ui.rect(n).raw())
+			.collect::<Vec<_>>()
+	};
+	// Past its entrance.
+	frame(&mut app, 16.0);
+	frame(&mut app, 500.0);
+	let empty = places(&mut app, 1_000.0);
+	app.ui.handle_input(InputEvent::Text("what".into()));
+	let typed = places(&mut app, 1_500.0);
+	assert!(empty.len() > 8);
+	assert_eq!(typed, empty);
+}
+
 #[test]
 fn replace_goes_on_after_the_replacement_wherever_the_caret_is() {
 	let (mut app, _) = app("x foo foo", Layout::Block, 320.0, 200.0);

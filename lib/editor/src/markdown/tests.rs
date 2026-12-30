@@ -878,6 +878,29 @@ mod find {
 		assert_eq!((sel.anchor.min(sel.head), sel.anchor.max(sel.head)), m[1]);
 	}
 
+	/// Selecting a match leaves the selection the bar was opened on tinted,
+	/// which edits above it move along.
+	#[test]
+	fn the_selection_searched_stays_tinted_behind_the_match() {
+		const SRC: &str = "bold first\n\nbold **one**\n\nbold two\n\nbold last\n";
+		let mut app = app(SRC);
+		let at = |s: &str| SRC.find(s).expect(s);
+		let (from, to) = (at("bold **one"), at("two") + 3);
+		app.with(|md, ui, _| md.select(ui, from, to));
+		find(&mut app, "bold");
+		assert_eq!(selected(&mut app), (from, from + 4));
+		// Offsets in the drawn text: `bold first`, then the two lines.
+		assert_eq!(app.md().find.scope(), Some(11..28));
+		assert_eq!(app.md().overlay.borrow().scope.len(), 2, "a rect per line");
+		{
+			let mut doc = app.doc.borrow_mut();
+			let len = doc.text.len();
+			doc.apply_remote(&stencil_textbuf::ChangeSet::insert(len, 0, "new "));
+		}
+		frame(&mut app, 100.0);
+		assert_eq!(app.md().find.scope(), Some(15..32));
+	}
+
 	#[test]
 	fn use_selection_for_find_takes_the_word_and_esc_closes_the_bar() {
 		let mut app = app(SRC);

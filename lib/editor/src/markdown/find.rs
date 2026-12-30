@@ -15,11 +15,11 @@ use std::ops::Range;
 
 use stencil_code::{
 	Document,
-	find::{FindAction, FindDirection, FindOption, Mode as FindMode},
+	find::{FindAction, FindBar, FindDirection, FindOption, Mode as FindMode},
 	keys::Chord,
 };
 use stencil_markdown::edit::{Node, Selection as TreeSelection};
-use stencil_textbuf::{Rope, Selection};
+use stencil_textbuf::{ChangeSet, Rope, Selection};
 use stencil_ui::{NodeId, gfx};
 
 use super::{
@@ -28,6 +28,7 @@ use super::{
 	hooks,
 	input::with,
 };
+use crate::data::outline::ops;
 
 /// Handles a [`FindAction`] emitted from rendered Markdown's [`FindBar`].
 pub(crate) fn on_action(doc: &mut stencil_ui::Document, root: NodeId, action: &FindAction) -> bool {
@@ -57,11 +58,17 @@ pub struct Haystack {
 }
 
 /// The haystack of `doc`: `slot`'s, or made anew when `slot` holds
-/// another tree's.
-fn haystack<'a>(slot: &'a mut Option<Haystack>, doc: &Node) -> &'a Haystack {
+/// another tree's (`find`'s captured selection then follows the edit).
+fn haystack<'a>(slot: &'a mut Option<Haystack>, find: &mut FindBar, doc: &Node) -> &'a Haystack {
 	if !slot.as_ref().is_some_and(|h| h.doc.ptr_eq(doc)) {
 		let _span = tracing::trace_span!("md_find_text").entered();
 		let (text, map) = a11y::document_text(doc);
+		if let Some(old) = slot.as_ref().filter(|_| find.captures()) {
+			let was = old.text.to_string();
+			if let Some(edit) = ops::diff(&was, &text) {
+				find.map_scope(&ChangeSet::replace(was.len(), edit.range, edit.text));
+			}
+		}
 		*slot = Some(Haystack { doc: doc.clone(), text: Rope::from(text), map });
 	}
 	slot.as_ref().expect("made above")
@@ -71,15 +78,23 @@ impl MarkdownEditor {
 	/// The selection's ends in the drawn text.
 	fn drawn_selection(&mut self) -> Range<usize> {
 		let sel = self.editor.state().selection;
-		let hay = haystack(&mut self.haystack, &self.editor.state().doc);
+		let hay = haystack(&mut self.haystack, &mut self.find, &self.editor.state().doc);
 		hay.map.at_of(sel.from())..hay.map.at_of(sel.to())
+	}
+
+	/// The find bar's root while it is open ([`FindBar::open_root`]).
+	pub fn find_bar(&self) -> Option<NodeId> {
+		self.find.open_root()
 	}
 
 	/// Opens the find bar (⌘F), the selection's drawn text (under 256
 	/// bytes, one line) as the query.
 	pub(crate) fn open_find(&mut self, ui: &mut stencil_ui::Document, doc: &Document) {
 		let r = self.drawn_selection();
-		let hay = haystack(&mut self.haystack, &self.editor.state().doc);
+		let hay = haystack(&mut self.haystack, &mut self.find, &self.editor.state().doc);
+		if self.find.show_again(ui, FindMode::Find, false, &r) {
+			return;
+		}
 		let seed = (!r.is_empty() && r.len() < 256).then(|| hay.text.text(r.clone()).into_owned());
 		self.find.set_within(ui, (!r.is_empty()).then_some(r));
 		self.find.show(ui, FindMode::Find, false, seed.as_deref());
@@ -90,7 +105,7 @@ impl MarkdownEditor {
 	/// word at the caret) becomes the query; the text keeps focus.
 	pub(crate) fn use_selection_for_find(&mut self, ui: &mut stencil_ui::Document, doc: &Document) {
 		let r = self.drawn_selection();
-		let hay = haystack(&mut self.haystack, &self.editor.state().doc);
+		let hay = haystack(&mut self.haystack, &mut self.find, &self.editor.state().doc);
 		let word = stencil_code::select::word_of(&hay.text, Selection::new(r.start, r.end));
 		if word.is_empty() {
 			return;
@@ -106,7 +121,7 @@ impl MarkdownEditor {
 	/// at or after the selection becomes current and selected.
 	pub(crate) fn find_changed(&mut self, ui: &mut stencil_ui::Document, doc: &Document) {
 		let from = self.drawn_selection().start;
-		let hay = haystack(&mut self.haystack, &self.editor.state().doc);
+		let hay = haystack(&mut self.haystack, &mut self.find, &self.editor.state().doc);
 		match self.find.search(ui, &hay.text, from, doc.waker().clone()) {
 			Some(r) => self.select_match(ui, r),
 			None => self.dirty = true,
@@ -125,7 +140,7 @@ impl MarkdownEditor {
 		} else {
 			r.end.max(r.start + usize::from(r.is_empty()))
 		};
-		let hay = haystack(&mut self.haystack, &self.editor.state().doc);
+		let hay = haystack(&mut self.haystack, &mut self.find, &self.editor.state().doc);
 		if let Some(m) = self.find.find_next(&hay.text, from, back) {
 			self.select_match(ui, m);
 		}
@@ -161,14 +176,30 @@ impl MarkdownEditor {
 
 /// The find marks on screen into `out` (column px, `col` the column's
 /// viewport rect), each with whether it is the current match; none while
-/// the bar shows no marks.
+/// the bar shows no marks. `scope` takes the selection the bar was opened on
+/// ([`FindBar::scope`]).
 pub(super) fn marks(
 	ed: &mut MarkdownEditor,
 	ui: &mut stencil_ui::Document,
 	col: gfx::Rect,
 	out: &mut Vec<(gfx::Rect, bool)>,
+	scope: &mut Vec<gfx::Rect>,
 ) {
 	out.clear();
+	scope.clear();
+	if ed.find.scope().is_some() {
+		// Under the selection itself it would only darken it.
+		let selected = ed.drawn_selection();
+		let hay = haystack(&mut ed.haystack, &mut ed.find, &ed.editor.state().doc);
+		if let Some(r) = ed.find.scope().filter(|r| *r != selected)
+			&& let (Some(a), Some(b)) = (hay.map.pos_at(r.start), hay.map.pos_at(r.end))
+		{
+			ed.editor.view().selection_rects(ui, a, b, scope);
+			for r in scope {
+				*r = *r - col.origin();
+			}
+		}
+	}
 	if !ed.find.marks_shown() {
 		return;
 	}
@@ -187,7 +218,7 @@ pub(super) fn marks(
 		.pos_at_coords(ui, x, (view.y + view.h).min(column.y + column.h) - 1.0)
 		.map_or(size, |p| p.pos)
 		.max(first);
-	let hay = haystack(&mut ed.haystack, &ed.editor.state().doc);
+	let hay = haystack(&mut ed.haystack, &mut ed.find, &ed.editor.state().doc);
 	let lo = hay.map.at_of(first).saturating_sub(SLACK);
 	let hi = (hay.map.at_of(last) + SLACK).min(hay.text.len());
 	ed.find.scan(&hay.text, lo..hi);

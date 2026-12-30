@@ -49,6 +49,7 @@ use super::{
 	cells::{
 		Clusters, advance, control_picture, has_ligature_candidate, is_blank, is_ligature_byte, width,
 	},
+	find::SCOPE_FADE,
 };
 
 /// The mono cell at the current font size.
@@ -478,6 +479,9 @@ pub struct Row {
 	pub words:        SmallVec<[(u32, u32); 2]>,
 	/// Selected display-column ranges; `true`: runs past the line's end.
 	pub sel:          SmallVec<[(u32, u32, bool); 2]>,
+	/// The selection find was opened on ([`crate::find::FindBar::scope`]), as
+	/// `sel`.
+	pub scope:        SmallVec<[(u32, u32, bool); 1]>,
 	/// Find marks: display-column ranges; `true`: the current match.
 	pub marks:        SmallVec<[(u32, u32, bool); 4]>,
 	/// The selection's other occurrences: display-column ranges.
@@ -529,6 +533,7 @@ impl Row {
 		self.text.clear();
 		self.spans.clear();
 		self.sel.clear();
+		self.scope.clear();
 		self.marks.clear();
 		self.occur.clear();
 		self.diags.clear();
@@ -1113,6 +1118,16 @@ fn paint(frame: &mut Frame, cx: &mut PaintCx<'_>) {
 				);
 			}
 		}
+		let run = |a: u32, b: u32, eol: bool| {
+			let left = snap(x_of(a));
+			let right = snap(x_of(b) + if eol { m.w * 0.5 } else { 0.0 });
+			gfx::Rect::new(left, y, right - left, m.h)
+		};
+		for &(a, b, eol) in &row.scope {
+			let ink = inks.fill[fill::SEL].fade(SCOPE_FADE);
+			cx.scene
+				.fill(run(a, b, eol), gfx::Radii::ZERO, &gfx::Paint::Solid(ink));
+		}
 		let word =
 			if (row.ghost.is_some() && row.phantom_kind != PHANTOM_AI_ADD) || row.tint == TINT_DEL {
 				fill::WORD_DEL
@@ -1191,12 +1206,7 @@ fn paint(frame: &mut Frame, cx: &mut PaintCx<'_>) {
 			);
 		}
 		for &(a, b, eol) in &row.sel {
-			let right = if eol {
-				snap(x_of(b) + m.w * 0.5)
-			} else {
-				snap(x_of(b))
-			};
-			let rect = gfx::Rect::new(snap(x_of(a)), y, right - snap(x_of(a)), m.h);
+			let rect = run(a, b, eol);
 			cx.scene.fill(rect, gfx::Radii::ZERO, &solid(fill::SEL));
 			if copied_a > 0.0 {
 				let c = inks.fill[fill::COPIED];

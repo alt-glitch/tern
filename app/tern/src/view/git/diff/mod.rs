@@ -565,6 +565,18 @@ fn snippet_of(
 	})
 }
 
+/// Block `id`'s find bar while it is open: the diff's, else the whole
+/// file's code view's.
+pub fn find_bar(app: &Tern, id: u64) -> Option<NodeId> {
+	let open = open(app, id)?;
+	if open.search.is_some() {
+		return find(app, id).map(|bar| bar.root);
+	}
+	(open.mode == OpenMode::File)
+		.then(|| editor::find_bar(app, id))
+		.flatten()
+}
+
 /// Opens find-in-diff in block `id` (switching a whole-file view back to
 /// the diff unless the code view finds) and focuses its field.
 pub fn open_search(app: &mut Tern, id: u64) {

@@ -1699,6 +1699,8 @@ impl Command {
 			| Self::FoldAll
 			| Self::UnfoldAll => file.is_some_and(|b| b.mode.is_code()),
 			Self::ToggleVimMode => true,
+			// A focused pane with something to search.
+			Self::Find => find::offered(app),
 			Self::NavigateBack | Self::NavigateForward => file.is_some(),
 			Self::DownloadGrammar => cfg!(desktop) && file.is_some_and(|b| b.mode.is_code()),
 			Self::ToggleSource => file.is_some_and(|b| {
@@ -2404,15 +2406,7 @@ impl Command {
 					find::widen(app);
 					return;
 				}
-				let block = super::sqlite::find(app);
-				let block = block || super::notebook::find(app);
-				let block = block
-					|| super::board::find(app)
-					|| super::profiler::focus_filter(app)
-					|| super::disasm::focus_filter(app);
-				if !block && !super::procs::focus_filter(app) {
-					find::open(app);
-				}
+				find::run(app);
 				return;
 			},
 			Self::LineUp => scroll(app, Scroll::Lines(1)),
